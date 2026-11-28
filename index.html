@@ -437,13 +437,32 @@ function getByCat(txs) {
   txs.forEach(t => { a[t.category] = (a[t.category] || 0) + t.amount; });
   return a;
 }
+// Savings categories are detected by name: anything starting with "Savings"
+// (e.g. "Savings", "Savings - Emergency", "Savings - Vacation"), case-insensitive.
+function isSavingsCat(name) {
+  return /^savings\b/i.test((name || "").trim());
+}
 function getExpCats(byCat) {
-  return Object.entries(byCat).filter(([,v]) => v < 0)
+  return Object.entries(byCat).filter(([cat, v]) => v < 0 && !isSavingsCat(cat))
     .map(([cat, v]) => ({name: cat, value: Math.abs(v)})).sort((a,b) => b.value - a.value);
 }
 function getIncCats(byCat) {
-  return Object.entries(byCat).filter(([,v]) => v > 0)
+  return Object.entries(byCat).filter(([cat, v]) => v > 0 && !isSavingsCat(cat))
     .map(([cat, v]) => ({name: cat, value: v})).sort((a,b) => b.value - a.value);
+}
+// Savings: amount saved = money moved INTO the category (logged as Expense, so negative).
+// Also lists savings categories that have a goal on the Budget tab but nothing saved yet,
+// so a "$0 of $500" card still shows up.
+function getSaveCats(byCat) {
+  const saved = {};
+  Object.entries(byCat).forEach(([cat, v]) => {
+    if (isSavingsCat(cat) && v !== 0) saved[cat] = -v;
+  });
+  const budgetCats = Object.keys(state.budgetHasPersonColumn ? (state.budgetByPerson || {}) : (state.budgetFlat || {}));
+  budgetCats.forEach(cat => {
+    if (isSavingsCat(cat) && !state.excludedCats.includes(cat) && !(cat in saved) && getBudgetFor(cat) > 0) saved[cat] = 0;
+  });
+  return Object.entries(saved).map(([cat, v]) => ({name: cat, value: v})).sort((a,b) => b.value - a.value);
 }
 // Resolves the budget target for a category, respecting the current person filter.
 // If the Budget tab has a Person column: "all" sums every person's line for that
@@ -491,8 +510,10 @@ function render() {
   const byCat = getByCat(filtered);
   const expCats = getExpCats(byCat);
   const incCats = getIncCats(byCat);
+  const saveCats = getSaveCats(byCat);
   const totInc = incCats.reduce((s,c) => s+c.value, 0);
   const totExp = expCats.reduce((s,c) => s+c.value, 0);
+  const totSaved = saveCats.reduce((s,c) => s+c.value, 0);
   const net = totInc - totExp;
 
   document.getElementById("subtitle").textContent = state.txs.length
@@ -526,7 +547,7 @@ function render() {
     cardsHtml = [
       {label:"Total Income", value:fmt(totInc), color:"var(--text)", sub: incCats.length + " sources"},
       {label:"Total Expenses", value:fmt(totExp), color:"var(--text)", sub: expCats.length + " categories"},
-      {label:"Net Balance", value:fmt(net), color: net>=0?"var(--green)":"var(--red)", sub: net>=0?"Surplus":"Deficit"},
+      {label:"Net Balance", value:fmt(net), color: net>=0?"var(--green)":"var(--red)", sub: (net>=0?"Surplus":"Deficit") + (totSaved > 0 ? " · " + fmt(totSaved) + " saved" : "")},
     ].map(c => `<div class="card"><div class="card-label">${c.label}</div><div class="card-value" style="color:${c.color}">${c.value}</div><div class="card-sub">${c.sub}</div></div>`).join("");
   } else {
     const totalAllotted = expCats.reduce((s,c) => s+getBudgetFor(c.name), 0);
@@ -547,7 +568,7 @@ function render() {
     pcEl.style.display = "grid";
     pcEl.innerHTML = people.map(p => {
       let inc=0, exp=0;
-      allTxs.filter(t=>t.person===p).forEach(t => { if(t.amount>0) inc+=t.amount; else exp+=Math.abs(t.amount); });
+      allTxs.filter(t=>t.person===p && !isSavingsCat(t.category)).forEach(t => { if(t.amount>0) inc+=t.amount; else exp+=Math.abs(t.amount); });
       return `<div class="person-card" data-person="${p}"><div class="name">${p}</div><div class="stats"><div><div class="stat-label">Income</div><div class="stat-val" style="color:var(--green)">${fmt(inc)}</div></div><div><div class="stat-label">Expenses</div><div class="stat-val" style="color:var(--text)">${fmt(exp)}</div></div></div></div>`;
     }).join("");
   } else { pcEl.style.display = "none"; }
@@ -561,7 +582,7 @@ function render() {
   } else if (state.view === "overview") renderOverview(expCats, incCats);
   else if (state.view === "breakdown") renderBreakdown(expCats, incCats);
   else if (state.view === "transactions") renderTransactions(filtered);
-  else if (state.view === "budget") renderBudget(expCats);
+  else if (state.view === "budget") renderBudget(expCats, saveCats);
 }
 
 function renderEmptyStates() {
@@ -675,7 +696,8 @@ function renderTransactions(filtered) {
   </div>`;
 }
 
-function renderBudget(expCats) {
+function renderBudget(expCats, saveCats) {
+  saveCats = saveCats || [];
   const el = document.getElementById("view-budget");
   const monthL = monthLabel(state.month);
   const who = state.personFilter === "all" ? "everyone" : state.personFilter;
@@ -684,7 +706,7 @@ function renderBudget(expCats) {
     el.innerHTML = `<div class="empty-state"><div class="small">${state.budgetError}</div></div>`;
     return;
   }
-  if (!expCats.length) {
+  if (!expCats.length && !saveCats.length) {
     el.innerHTML = `<div class="empty-state"><div class="small">No expense categories for this period yet.</div></div>`;
     return;
   }
@@ -724,6 +746,36 @@ function renderBudget(expCats) {
     </div>`;
   }).join("");
 
+  // Savings goals: progress toward the goal. Green once the goal is reached, steel blue while in progress.
+  const saveCards = saveCats.map(c => {
+    const goal = getBudgetFor(c.name);
+    const saved = Math.max(0, c.value);
+    const pctRaw = goal > 0 ? (saved / goal) * 100 : 0;
+    const reached = goal > 0 && saved >= goal - BUDGET_EPSILON;
+    const barColor = reached ? "var(--green)" : "var(--blue)";
+    const rightText = goal <= 0 ? "" : (reached ? (saved > goal + BUDGET_EPSILON ? fmt(saved - goal) + " over goal" : "Goal reached") : fmt(goal - saved) + " to go");
+    return `<div class="budget-card">
+      <div class="budget-header">
+        <span class="budget-name">${c.name}</span>
+        <div class="budget-amounts">
+          <span class="budget-spent">${fmt(saved)}</span>
+          <span class="budget-sep">/</span>
+          <span class="budget-limit${goal>0?" set":""}" title="Goal set in the Budget tab of your Google Sheet">${goal>0?fmt(goal):"no goal set"}</span>
+        </div>
+      </div>
+      <div class="budget-bar-bg"><div class="budget-bar-fill" style="width:${goal>0?Math.min(pctRaw,100).toFixed(1):0}%;background:${barColor}"></div></div>
+      <div class="budget-footer">
+        <span>${goal>0?Math.round(pctRaw)+"% of goal":"no goal set"}</span>
+        ${rightText ? `<span style="${reached?"color:var(--green)":""}">${rightText}</span>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+
+  const spendingHtml = cards ? `<div class="budget-grid">${cards}</div>` : "";
+  const savingsHtml = saveCards
+    ? `<p class="panel-title" style="margin:${cards ? "24px" : "0"} 0 10px">Savings Goals</p><div class="budget-grid">${saveCards}</div>`
+    : "";
+
   const personNote = state.budgetHasPersonColumn
     ? (state.personFilter === "all"
         ? "Totals below add up every person's budget line for each category."
@@ -734,8 +786,9 @@ function renderBudget(expCats) {
     <p style="font-size:11px;color:var(--muted);margin-bottom:14px">
       Showing <span style="color:var(--text)">${who}</span> · <span style="color:var(--text)">${monthL}</span>. Budgets come from the Budget tab of your Google Sheet.
     </p>
-    <div class="budget-grid">${cards}</div>
-    <p class="budget-note">${personNote} To change a budget, edit the Budget tab in your Sheet — it'll show up here within a couple of minutes.</p>`;
+    ${spendingHtml}
+    ${savingsHtml}
+    <p class="budget-note">${personNote} To change a budget, edit the Budget tab in your Sheet — it'll show up here within a couple of minutes.${saveCards ? " Savings categories are any starting with “Savings” and are kept out of your expense totals." : ""}</p>`;
 }
 
 // ── Events ──

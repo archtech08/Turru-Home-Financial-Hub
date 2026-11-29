@@ -464,6 +464,24 @@ function getSaveCats(byCat) {
   });
   return Object.entries(saved).map(([cat, v]) => ({name: cat, value: v})).sort((a,b) => b.value - a.value);
 }
+// Budget view: also show a card for every spending category that has a budget for the
+// current person filter, even if nothing has been spent in it yet this period.
+// Skips savings (own section), income lines (name contains "income", or the category only
+// ever has positive transactions) and anything whose budget is $0 / blank.
+function getBudgetOnlyExpCats(expCats) {
+  const have = new Set(expCats.map(c => c.name));
+  const hasPos = {}, hasNeg = {};
+  state.txs.forEach(t => { if (t.amount < 0) hasNeg[t.category] = true; else if (t.amount > 0) hasPos[t.category] = true; });
+  const names = Object.keys(state.budgetHasPersonColumn ? (state.budgetByPerson || {}) : (state.budgetFlat || {}));
+  const extra = [];
+  names.forEach(cat => {
+    if (have.has(cat) || isSavingsCat(cat) || state.excludedCats.includes(cat)) return;
+    if (/income/i.test(cat) || (hasPos[cat] && !hasNeg[cat])) return;
+    if (getBudgetFor(cat) > 0) extra.push({ name: cat, value: 0 });
+  });
+  extra.sort((a, b) => getBudgetFor(b.name) - getBudgetFor(a.name));
+  return expCats.concat(extra);
+}
 // Resolves the budget target for a category, respecting the current person filter.
 // If the Budget tab has a Person column: "all" sums every person's line for that
 // category; a specific person only sees their own line (or 0 if unset).
@@ -511,6 +529,7 @@ function render() {
   const expCats = getExpCats(byCat);
   const incCats = getIncCats(byCat);
   const saveCats = getSaveCats(byCat);
+  const budCats = state.view === "budget" ? getBudgetOnlyExpCats(expCats) : expCats;
   const totInc = incCats.reduce((s,c) => s+c.value, 0);
   const totExp = expCats.reduce((s,c) => s+c.value, 0);
   const totSaved = saveCats.reduce((s,c) => s+c.value, 0);
@@ -550,12 +569,12 @@ function render() {
       {label:"Net Balance", value:fmt(net), color: net>=0?"var(--green)":"var(--red)", sub: (net>=0?"Surplus":"Deficit") + (totSaved > 0 ? " · " + fmt(totSaved) + " saved" : "")},
     ].map(c => `<div class="card"><div class="card-label">${c.label}</div><div class="card-value" style="color:${c.color}">${c.value}</div><div class="card-sub">${c.sub}</div></div>`).join("");
   } else {
-    const totalAllotted = expCats.reduce((s,c) => s+getBudgetFor(c.name), 0);
+    const totalAllotted = budCats.reduce((s,c) => s+getBudgetFor(c.name), 0);
     const totalSpent = expCats.reduce((s,c) => s+c.value, 0);
     const remaining = totalAllotted - totalSpent;
-    const catsSet = expCats.filter(c => getBudgetFor(c.name) > 0).length;
+    const catsSet = budCats.filter(c => getBudgetFor(c.name) > 0).length;
     cardsHtml = [
-      {label:"Total Allotted", value:fmt(totalAllotted), color:"var(--blue)", sub: catsSet + " of " + expCats.length + " categories budgeted"},
+      {label:"Total Allotted", value:fmt(totalAllotted), color:"var(--blue)", sub: catsSet + " of " + budCats.length + " categories budgeted"},
       {label:"Total Spent", value:fmt(totalSpent), color:"var(--text)", sub: "across " + expCats.length + " categories"},
       {label: remaining>=0?"Remaining":"Over Budget", value:fmt(Math.abs(remaining)), color: remaining>=0?"var(--green)":"var(--red)", sub: remaining>=0?"left to spend":"over total budget"},
     ].map(c => `<div class="card"><div class="card-label">${c.label}</div><div class="card-value" style="color:${c.color}">${c.value}</div><div class="card-sub">${c.sub}</div></div>`).join("");
@@ -582,7 +601,7 @@ function render() {
   } else if (state.view === "overview") renderOverview(expCats, incCats);
   else if (state.view === "breakdown") renderBreakdown(expCats, incCats);
   else if (state.view === "transactions") renderTransactions(filtered);
-  else if (state.view === "budget") renderBudget(expCats, saveCats);
+  else if (state.view === "budget") renderBudget(budCats, saveCats);
 }
 
 function renderEmptyStates() {

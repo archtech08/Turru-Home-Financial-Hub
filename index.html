@@ -573,13 +573,18 @@ function render() {
     const totalSpent = expCats.reduce((s,c) => s+c.value, 0);
     const remaining = totalAllotted - totalSpent;
     const catsSet = budCats.filter(c => getBudgetFor(c.name) > 0).length;
+    const savingsAllotted = saveCats.reduce((s,c) => s+getBudgetFor(c.name), 0);
+    const goalsSet = saveCats.filter(c => getBudgetFor(c.name) > 0).length;
     cardsHtml = [
       {label:"Total Allotted", value:fmt(totalAllotted), color:"var(--blue)", sub: catsSet + " of " + budCats.length + " categories budgeted"},
       {label:"Total Spent", value:fmt(totalSpent), color:"var(--text)", sub: "across " + expCats.length + " categories"},
       {label: remaining>=0?"Remaining":"Over Budget", value:fmt(Math.abs(remaining)), color: remaining>=0?"var(--green)":"var(--red)", sub: remaining>=0?"left to spend":"over total budget"},
+      ...(saveCats.length ? [{label:"Allotted to Savings", value:fmt(savingsAllotted), color:"var(--blue)", sub: goalsSet + " goal" + (goalsSet === 1 ? "" : "s") + " · " + fmt(totSaved) + " saved so far"}] : []),
     ].map(c => `<div class="card"><div class="card-label">${c.label}</div><div class="card-value" style="color:${c.color}">${c.value}</div><div class="card-sub">${c.sub}</div></div>`).join("");
   }
-  document.getElementById("summaryCards").innerHTML = cardsHtml;
+  const summaryEl = document.getElementById("summaryCards");
+  summaryEl.innerHTML = cardsHtml;
+  summaryEl.style.gridTemplateColumns = (isBudgetView && saveCats.length) ? "repeat(4,1fr)" : "";
 
   const pcEl = document.getElementById("personCards");
   if (state.personFilter === "all" && state.view !== "budget" && people.length) {

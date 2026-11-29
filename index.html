@@ -164,6 +164,7 @@
   </div>
 
   <div class="cards" id="summaryCards"></div>
+  <div id="incomeBar"></div>
   <div class="person-cards" id="personCards" style="display:none"></div>
 
   <div id="view-overview"></div>
@@ -468,6 +469,12 @@ function getSaveCats(byCat) {
 // current person filter, even if nothing has been spent in it yet this period.
 // Skips savings (own section), income lines (name contains "income", or the category only
 // ever has positive transactions) and anything whose budget is $0 / blank.
+// Planned income = the "Income" lines on the Budget tab (any category name containing "income"),
+// for the current person filter. Used for the income-vs-budget bar on the Budget tab.
+function getBudgetedIncome() {
+  const names = Object.keys(state.budgetHasPersonColumn ? (state.budgetByPerson || {}) : (state.budgetFlat || {}));
+  return names.filter(cat => /income/i.test(cat)).reduce((s, cat) => s + getBudgetFor(cat), 0);
+}
 function getBudgetOnlyExpCats(expCats) {
   const have = new Set(expCats.map(c => c.name));
   const hasPos = {}, hasNeg = {};
@@ -562,6 +569,7 @@ function render() {
 
   const isBudgetView = state.view === "budget";
   let cardsHtml = "";
+  let incomeBarHtml = "";
   if (!isBudgetView) {
     cardsHtml = [
       {label:"Total Income", value:fmt(totInc), color:"var(--text)", sub: incCats.length + " sources"},
@@ -575,6 +583,33 @@ function render() {
     const catsSet = budCats.filter(c => getBudgetFor(c.name) > 0).length;
     const savingsAllotted = saveCats.reduce((s,c) => s+getBudgetFor(c.name), 0);
     const goalsSet = saveCats.filter(c => getBudgetFor(c.name) > 0).length;
+
+    // Income check: planned income vs (budgeted spending + savings goals). Leftover goes to savings.
+    const planIncome = getBudgetedIncome();
+    if (planIncome > 0) {
+      const planned = totalAllotted + savingsAllotted;
+      const diff = Math.round((planIncome - planned) * 100) / 100;
+      const over = diff < 0;
+      const denom = Math.max(planIncome, planned);
+      const wSpend = (totalAllotted / denom * 100).toFixed(2);
+      const wSave = (savingsAllotted / denom * 100).toFixed(2);
+      const tail = over
+        ? `<span style="color:var(--red)">over by ${fmt(diff)}</span>`
+        : `<span style="color:var(--text)">${fmt(diff)}</span> left over for savings`;
+      incomeBarHtml = `<div style="margin:-4px 0 20px" title="Planned income from the Income lines on your Budget tab vs. your budgeted spending plus savings goals">
+        <div style="display:flex;height:5px;border-radius:3px;overflow:hidden;background:var(--border2);${over ? "outline:1px solid rgba(255,34,85,0.4);" : ""}">
+          <div style="width:${wSpend}%;background:var(--blue)"></div>
+          <div style="width:${wSave}%;background:#00aaff"></div>
+        </div>
+        <div style="margin-top:7px;font-size:10px;color:var(--muted);letter-spacing:0.2px;line-height:1.6">
+          Planned income <span style="color:var(--text)">${fmt(planIncome)}</span>
+          &nbsp;·&nbsp; <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--blue);margin-right:4px"></span>Spending <span style="color:var(--text)">${fmt(totalAllotted)}</span>
+          + <span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#00aaff;margin-right:4px"></span>Savings <span style="color:var(--text)">${fmt(savingsAllotted)}</span>
+          = <span style="color:var(--text)">${fmt(planned)}</span>
+          &nbsp;·&nbsp; ${tail}
+        </div>
+      </div>`;
+    }
     cardsHtml = [
       {label:"Total Allotted", value:fmt(totalAllotted), color:"var(--blue)", sub: catsSet + " of " + budCats.length + " categories budgeted"},
       {label:"Total Spent", value:fmt(totalSpent), color:"var(--text)", sub: "across " + expCats.length + " categories"},
@@ -585,6 +620,7 @@ function render() {
   const summaryEl = document.getElementById("summaryCards");
   summaryEl.innerHTML = cardsHtml;
   summaryEl.style.gridTemplateColumns = (isBudgetView && saveCats.length) ? "repeat(4,1fr)" : "";
+  document.getElementById("incomeBar").innerHTML = incomeBarHtml;
 
   const pcEl = document.getElementById("personCards");
   if (state.personFilter === "all" && state.view !== "budget" && people.length) {
